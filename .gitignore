@@ -1,0 +1,15 @@
+# Local secrets and persistent sync data
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-shm
+*.db-wal
+__pycache__/
+*.py[cod]
+.pytest_cache/
+app/static/dist/
+web/node_modules/
+web/test-results/
+web/playwright-report/

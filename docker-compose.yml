@@ -1,0 +1,27 @@
+services:
+  stuffmap-sync:
+    build: .
+    image: stuffmap-sync:latest
+    restart: unless-stopped
+    stop_grace_period: 2m
+    ports:
+      - "${STUFFMAP_SYNC_BIND_IP:-0.0.0.0}:${STUFFMAP_SYNC_PORT:-8090}:8090"
+    environment:
+      # Обязательно: общий секрет, который вводится в приложении.
+      # Без него сервис не стартует.
+      STUFFMAP_SYNC_TOKEN: "${STUFFMAP_SYNC_TOKEN:?set STUFFMAP_SYNC_TOKEN in .env}"
+      STUFFMAP_SYNC_DATA_DIR: /data
+      # Для отдельного frontend задайте список origin через запятую.
+      STUFFMAP_SYNC_ALLOWED_HOSTS: "${STUFFMAP_SYNC_ALLOWED_HOSTS:-localhost,127.0.0.1}"
+      STUFFMAP_SYNC_CORS_ORIGINS: "${STUFFMAP_SYNC_CORS_ORIGINS:-}"
+      STUFFMAP_SYNC_MAX_UPLOAD_MB: "${STUFFMAP_SYNC_MAX_UPLOAD_MB:-40}"
+      STUFFMAP_SYNC_MAX_BODY_MB: "${STUFFMAP_SYNC_MAX_BODY_MB:-50}"
+      STUFFMAP_SYNC_MAX_ARCHIVE_UPLOAD_MB: "${STUFFMAP_SYNC_MAX_ARCHIVE_UPLOAD_MB:-1024}"
+      STUFFMAP_SYNC_MAX_PUSH_OPERATIONS: "${STUFFMAP_SYNC_MAX_PUSH_OPERATIONS:-2000}"
+      STUFFMAP_SYNC_PULL_PAGE_SIZE: "${STUFFMAP_SYNC_PULL_PAGE_SIZE:-1000}"
+      STUFFMAP_SYNC_WRITE_RATE_LIMIT: "${STUFFMAP_SYNC_WRITE_RATE_LIMIT:-60}"
+      STUFFMAP_SYNC_READ_RATE_LIMIT: "${STUFFMAP_SYNC_READ_RATE_LIMIT:-300}"
+      STUFFMAP_SYNC_PHOTOS_DIR: /photos
+    volumes:
+      - ./data:/data
+      - ./data/photos:/photos

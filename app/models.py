@@ -48,6 +48,24 @@ class PushResponse(BaseModel):
     conflicts: list[Conflict] = Field(default_factory=list)
 
 
+class TrashRow(BaseModel):
+    """Ссылка на строку корзины: таблица и первичный ключ."""
+
+    table: str
+    id: str = Field(min_length=1, max_length=128)
+
+
+class PurgeRequest(BaseModel):
+    """Очистка корзины: либо выбранные строки, либо все сразу."""
+
+    rows: list[TrashRow] = Field(default_factory=list)
+    all: bool = False
+
+
+class PurgeResponse(BaseModel):
+    removed: int
+
+
 class ChangedRow(BaseModel):
     table: str
     rev: int

@@ -19,6 +19,13 @@ export const useInventory = defineStore("inventory", () => {
   const device = localStorage.getItem("stuffmap-lan:device") ?? `web-${id()}`;
   localStorage.setItem("stuffmap-lan:device",device);
   const saved = ref<Blocked[]>(storedConflicts());
+  const notice = ref("");
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  function flash(message: string) {
+    notice.value = message;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice.value = ""; }, 3000);
+  }
   const queryKey = computed(() => ["inventory", token.value]);
   const query = useQuery({ queryKey, queryFn: () => readSnapshot(token.value), refetchInterval: 4000, enabled, retry: false });
   const snapshot = computed(() => query.data.value);
@@ -77,5 +84,5 @@ export const useInventory = defineStore("inventory", () => {
   async function loadPhoto(blob: string) {
     return (await api(`/photos/${encodeURIComponent(blob)}`,token.value,undefined,current())).blob();
   }
-  return { token, snapshot, conflicts, loading:query.isFetching, error:query.error, writing:mutation.isPending, connect, disconnect, refresh, push, resolve, upload, loadPhoto };
+  return { token, snapshot, conflicts, notice, flash, loading:query.isFetching, error:query.error, writing:mutation.isPending, connect, disconnect, refresh, push, resolve, upload, loadPhoto };
 });

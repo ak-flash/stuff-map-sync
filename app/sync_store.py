@@ -4,7 +4,7 @@ import json
 import math
 import time
 
-from .config import settings
+from .config import SERVICE_VERSION, settings
 from .database import transaction
 from .models import ChangedRow, Conflict
 from .photos import check_blob
@@ -211,4 +211,133 @@ def pull_changes(db, since, limit, device_id=None):
 def snapshot(include_deleted=False):
     with transaction() as db:
         tables = {s.name: [dict(r) for r in db.execute(f'SELECT {",".join(s.columns)},rev,deleted_at FROM {s.name} ' + ('' if include_deleted else 'WHERE deleted_at IS NULL'))] for s in TABLES_BY_NAME.values()}
-        return {'rev': current_revision(db), **identity(db), 'tables':tables, 'protocol_version':1}
+        return {'rev': current_revision(db), **identity(db), 'tables':tables, 'protocol_version':1, 'service_version':SERVICE_VERSION}
+
+
+def purge_trash(db, rows=(), purge_all=False):
+    """Физически удаляет строки корзины и связанные с ними записи.
+
+    Вместе с выбранной строкой удаляются все строки её delete-батча, а также
+    фото, полигоны, теги, значения атрибутов и связи этих сущностей. Журнал
+    изменений не трогаем: tombstone-изменения остаются доступны клиентам,
+    которые ещё не забрали дельту.
+    """
+    if not purge_all and not rows:
+        raise SyncError('Не выбраны элементы корзины')
+    targets = {table: set() for table in TRASH_TABLES}
+    batches = set()
+
+    def json_ids(table):
+        return json.dumps(sorted(targets[table]))
+
+    for row in rows:
+        if row.table not in TRASH_TABLES:
+            raise SyncError('В корзине нет такой таблицы')
+        record = db.execute(f'SELECT id,delete_batch_id,deleted_at FROM {row.table} WHERE id=?', (row.id,)).fetchone()
+        if not record or record['deleted_at'] is None:
+            raise SyncError('Элемент уже удалён из корзины')
+        targets[row.table].add(row.id)
+        if record['delete_batch_id']:
+            batches.add(record['delete_batch_id'])
+
+    if purge_all:
+        for table in TRASH_TABLES:
+            targets[table].update(r[0] for r in db.execute(f'SELECT id FROM {table} WHERE deleted_at IS NOT NULL'))
+            batches.update(r[0] for r in db.execute(
+                f'SELECT DISTINCT delete_batch_id FROM {table} WHERE deleted_at IS NOT NULL AND delete_batch_id IS NOT NULL'))
+    if batches:
+        marks = ','.join('?' for _ in batches)
+        for table in TRASH_TABLES:
+            targets[table].update(r[0] for r in db.execute(
+                f'SELECT id FROM {table} WHERE delete_batch_id IN ({marks})', tuple(batches)))
+    if not any(targets.values()):
+        return {'removed': 0}
+
+    for table, entity in (('locations', 'location'), ('zones', 'zone'), ('containers', 'container'), ('items', 'item')):
+        if not targets[table]:
+            continue
+        photos = 'SELECT id FROM photos WHERE entity_type=? AND entity_id IN (SELECT value FROM json_each(?))'
+        db.execute(f'DELETE FROM regions WHERE photo_id IN ({photos})', (entity, json_ids(table)))
+        db.execute(f'DELETE FROM photos WHERE entity_type=? AND entity_id IN (SELECT value FROM json_each(?))', (entity, json_ids(table)))
+        db.execute(f'DELETE FROM regions WHERE entity_type=? AND entity_id IN (SELECT value FROM json_each(?))', (entity, json_ids(table)))
+    if targets['items']:
+        for table, column in (('item_tags', 'item_id'), ('item_custom_fields', 'item_id'),
+                              ('item_relations', 'item_a_id'), ('item_relations', 'item_b_id')):
+            db.execute(f'DELETE FROM {table} WHERE {column} IN (SELECT value FROM json_each(?))', (json_ids('items'),))
+
+    removed = 0
+    for table in ('items', 'containers', 'zones', 'locations'):
+        if targets[table]:
+            removed += db.execute(f'DELETE FROM {table} WHERE id IN (SELECT value FROM json_each(?))', (json_ids(table),)).rowcount
+    return {'removed': removed}
+
+
+SEARCH_LIMIT_MAX = 200
+
+
+def _icontains(value, needle):
+    return int(needle in str(value or '').casefold())
+
+
+def _place(*parts):
+    return ' / '.join(part for part in parts if part)
+
+
+def search(term, limit=50):
+    """Поиск контейнеров и вещей на сервере без выгрузки всего снапшота."""
+    query = term.strip()
+    if not query:
+        return {'containers': [], 'items': [], 'has_more': {'containers': False, 'items': False}}
+    limit = max(1, min(int(limit), SEARCH_LIMIT_MAX))
+    needle = query.casefold()
+    with transaction() as db:
+        db.create_function('icontains', 2, _icontains, deterministic=True)
+        containers = db.execute(
+            '''
+            SELECT c.id, c.name, p.name AS parent_name, z.name AS zone_name, l.name AS location_name,
+                   (SELECT ph.blob_id FROM photos ph WHERE ph.entity_type='container' AND ph.entity_id=c.id AND ph.deleted_at IS NULL ORDER BY ph.sort_order, ph.id LIMIT 1) AS photo_blob_id
+            FROM containers c
+            LEFT JOIN containers p ON p.id = c.parent_container_id
+            LEFT JOIN zones z ON z.id = c.zone_id
+            LEFT JOIN locations l ON l.id = z.location_id
+            WHERE c.deleted_at IS NULL
+              AND (icontains(c.name, ?) OR icontains(c.additional_info, ?) OR icontains(c.qr_payload, ?))
+            ORDER BY c.name COLLATE NOCASE, c.id
+            LIMIT ?
+            ''',
+            (needle, needle, needle, limit + 1),
+        ).fetchall()
+        items = db.execute(
+            '''
+            SELECT i.id, i.name, i.quantity, ct.name AS container_name, cz.name AS zone_name,
+                   COALESCE(czl.name, i_l.name) AS location_name,
+                   (SELECT ph.blob_id FROM photos ph WHERE ph.entity_type='item' AND ph.entity_id=i.id AND ph.deleted_at IS NULL ORDER BY ph.sort_order, ph.id LIMIT 1) AS photo_blob_id
+            FROM items i
+            LEFT JOIN containers ct ON ct.id = i.container_id
+            LEFT JOIN zones cz ON cz.id = ct.zone_id
+            LEFT JOIN locations czl ON czl.id = cz.location_id
+            LEFT JOIN locations i_l ON i_l.id = i.location_id
+            WHERE i.deleted_at IS NULL
+              AND (
+                icontains(i.name, ?) OR icontains(i.description, ?) OR icontains(i.placement_note, ?) OR icontains(i.barcode, ?)
+                OR EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND icontains(t.name, ?))
+                OR EXISTS (SELECT 1 FROM item_custom_fields f JOIN custom_fields cf ON cf.id = f.custom_field_id WHERE f.item_id = i.id AND (icontains(cf.name, ?) OR icontains(f.value, ?)))
+              )
+            ORDER BY i.name COLLATE NOCASE, i.id
+            LIMIT ?
+            ''',
+            (needle, needle, needle, needle, needle, needle, needle, limit + 1),
+        ).fetchall()
+    container_rows = [
+        {'id': r['id'], 'name': r['name'], 'place': _place(r['location_name'], r['zone_name'], r['parent_name']), 'photo_blob_id': r['photo_blob_id']}
+        for r in containers
+    ]
+    item_rows = [
+        {'id': r['id'], 'name': r['name'], 'place': _place(r['location_name'], r['zone_name'], r['container_name']), 'quantity': r['quantity']}
+        for r in items
+    ]
+    return {
+        'containers': container_rows[:limit],
+        'items': item_rows[:limit],
+        'has_more': {'containers': len(container_rows) > limit, 'items': len(item_rows) > limit},
+    }

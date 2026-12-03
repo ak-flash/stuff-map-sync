@@ -16,10 +16,10 @@ from fastapi.staticfiles import StaticFiles
 from . import sync_store
 from .archive import recover_interrupted_restore, create_archive, restore_archive, validate_archive
 from .backup import create_backup, list_backups, prune_backups, restore_backup, validate_backup
-from .config import settings, token_matches
+from .config import SERVICE_VERSION, settings, token_matches
 from .database import init_database, transaction
 from .http_guard import RequestGuard
-from .models import HealthResponse, PhotoUploadResponse, PullResponse, CursorRequest, CursorResponse, PushRequest, PushResponse
+from .models import HealthResponse, PhotoUploadResponse, PullResponse, CursorRequest, CursorResponse, PurgeRequest, PurgeResponse, PushRequest, PushResponse
 from .photos import BLOB, PhotoError, collect_unused, store_image
 from .rate_limit import read_limiter, request_key, write_limiter
 
@@ -135,9 +135,25 @@ def cursor(request: Request, body: CursorRequest):
     return CursorResponse(device_id=body.device_id, acknowledged_rev=rev)
 
 
+@api.post('/trash/purge', response_model=PurgeResponse, dependencies=[Depends(require_token)])
+def purge_trash(request: Request, body: PurgeRequest):
+    write_limiter.check(request_key(request))
+    try:
+        with transaction() as db:
+            client_identity(request, db)
+            return PurgeResponse(**sync_store.purge_trash(db, body.rows, body.all))
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
 @api.get('/snapshot', dependencies=[Depends(require_token)])
 def snapshot(include_deleted: bool = False):
     return sync_store.snapshot(include_deleted)
+
+
+@api.get('/search', dependencies=[Depends(require_token)])
+def search(q: str = Query('', max_length=200), limit: int = Query(50, ge=1, le=200)):
+    return sync_store.search(q, limit)
 
 
 @api.post('/photos', response_model=PhotoUploadResponse, dependencies=[Depends(require_token)])

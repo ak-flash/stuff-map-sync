@@ -29,3 +29,7 @@ export async function readSnapshot(token: string): Promise<Snapshot> {
 export async function postChanges(token: string, snapshot: Snapshot, device_id: string, changes: Mutation[], atomic: boolean): Promise<Reply> {
   return (await api("/sync/push", token, { device_id, changes, atomic }, snapshot)).json();
 }
+
+export async function purgeTrash(token: string, body: { rows?: { table: string; id: string }[]; all?: boolean }): Promise<{ removed: number }> {
+  return (await api("/trash/purge", token, body)).json();
+}

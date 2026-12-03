@@ -11,6 +11,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+SERVICE_VERSION = "1.0.0"
+
 
 def _env(name: str, default: str = "") -> str:
     return os.environ.get(f"STUFFMAP_SYNC_{name}", default).strip()
